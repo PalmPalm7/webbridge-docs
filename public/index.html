@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebBridge — operator guide &amp; distilled learnings</title>
+<meta name="description" content="How the decoupled LinkedIn auto-apply webbridge works, how to run it, and every hard-won lesson from two generations of building it.">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="layout">
+
+<nav class="side" aria-label="Sections">
+  <div class="brand"><span class="tilde">~/</span>webbridge docs</div>
+  <div class="tagline">Agentic browser-use for LinkedIn Easy Apply — operator guide and field notes</div>
+  <div class="navgroup">Understand</div>
+  <ol>
+    <li><a href="#overview">Overview</a></li>
+    <li><a href="#architecture">Architecture</a></li>
+  </ol>
+  <div class="navgroup">Operate</div>
+  <ol>
+    <li><a href="#quickstart">Quickstart</a></li>
+    <li><a href="#extension">Installing the extension</a></li>
+    <li><a href="#running">Running applications</a></li>
+    <li><a href="#results">Reading the results</a></li>
+  </ol>
+  <div class="navgroup">Field notes</div>
+  <ol>
+    <li><a href="#learnings">Distilled learnings</a></li>
+    <li><a href="#learnings-arch" class="sub">Architecture lessons</a></li>
+    <li><a href="#learnings-browser" class="sub">Browser &amp; extension</a></li>
+    <li><a href="#learnings-interact" class="sub">Interaction recipes</a></li>
+    <li><a href="#learnings-agent" class="sub">Agent loop &amp; LLM</a></li>
+    <li><a href="#learnings-linkedin" class="sub">LinkedIn specifics</a></li>
+    <li><a href="#gotchas">Gotchas</a></li>
+    <li><a href="#troubleshooting">Troubleshooting</a></li>
+  </ol>
+  <div class="repo-link"><a href="https://github.com/PalmPalm7/browser-use-webbridge">github → browser-use-webbridge</a></div>
+</nav>
+
+<main>
+
+<header class="hero" id="overview">
+  <div class="eyebrow">Operator guide · field notes · v0.1</div>
+  <h1>A browser extension that applies to jobs for you — and everything we learned building it twice.</h1>
+  <p class="lede">WebBridge drives your real browser — your logins, your tabs — through an MV3 extension, a local daemon, and an LLM agent harness. It scrapes your LinkedIn job feed, fills Easy Apply forms from your profile, and submits. This site is the operator manual plus the distilled lessons from its failed predecessor (393 commits) and its own end-to-end validation.</p>
+  <div class="chips">
+    <span class="chip ok">tier 3 · real submission verified</span>
+    <span class="chip ok">3× dry-run passes</span>
+    <span class="chip">181 unit tests</span>
+    <span class="chip">5 packages</span>
+    <span class="chip">protocol v1</span>
+  </div>
+</header>
+
+<section id="architecture">
+  <h2>Architecture</h2>
+  <p class="kicker">Four processes, one contract. The intelligence never lives inside the browser.</p>
+
+  <div class="diagram-wrap" role="img" aria-label="Vertical flow: LinkedIn task layer drives the agent loop, which calls OpenRouter and the bridge daemon; the daemon forwards tool calls over WebSocket to the MV3 extension inside Microsoft Edge, which controls the LinkedIn tab via CDP.">
+  <svg viewBox="0 0 680 560" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace, Menlo, monospace">
+    <defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#5c574e" stroke-width="1.5" stroke-linecap="round"/></marker></defs>
+    <rect x="20" y="20" width="280" height="54" rx="8" fill="#e3eeed" stroke="#1f5f5b"/>
+    <text x="36" y="43" font-size="13" font-weight="600" fill="#1a1815">@webbridge/linkedin</text>
+    <text x="36" y="61" font-size="11" fill="#5c574e">scraper · prompts · ledger · runner</text>
+    <rect x="440" y="20" width="220" height="54" rx="8" fill="#ffffff" stroke="#c9c2b4"/>
+    <text x="456" y="43" font-size="13" font-weight="600" fill="#1a1815">OpenRouter API</text>
+    <text x="456" y="61" font-size="11" fill="#5c574e">primary + failover models</text>
+    <line x1="160" y1="74" x2="160" y2="112" stroke="#5c574e" stroke-width="1.5" marker-end="url(#a)"/>
+    <text x="172" y="98" font-size="11" fill="#8a8478">fresh agent loop per job</text>
+    <rect x="20" y="116" width="280" height="54" rx="8" fill="#e3eeed" stroke="#1f5f5b"/>
+    <text x="36" y="139" font-size="13" font-weight="600" fill="#1a1815">@webbridge/agent</text>
+    <text x="36" y="157" font-size="11" fill="#5c574e">loop · compaction · sticky failover</text>
+    <path d="M300 143 H550 V78" fill="none" stroke="#5c574e" stroke-width="1.5" marker-end="url(#a)"/>
+    <text x="316" y="135" font-size="11" fill="#8a8478">LLM calls · fails over on 429/401/5xx</text>
+    <line x1="160" y1="170" x2="160" y2="208" stroke="#5c574e" stroke-width="1.5" marker-end="url(#a)"/>
+    <text x="172" y="194" font-size="11" fill="#8a8478">HTTP POST /command</text>
+    <rect x="20" y="212" width="280" height="54" rx="8" fill="#e3eeed" stroke="#1f5f5b"/>
+    <text x="36" y="235" font-size="13" font-weight="600" fill="#1a1815">@webbridge/bridge</text>
+    <text x="36" y="253" font-size="11" fill="#5c574e">daemon 127.0.0.1:10100 · WS hub</text>
+    <line x1="160" y1="266" x2="160" y2="320" stroke="#5c574e" stroke-width="1.5" marker-end="url(#a)"/>
+    <text x="172" y="296" font-size="11" fill="#8a8478">WebSocket: tool_call → tool_result</text>
+    <rect x="20" y="324" width="640" height="118" rx="8" fill="none" stroke="#c9c2b4" stroke-dasharray="4 4"/>
+    <text x="36" y="346" font-size="12" font-weight="600" fill="#5c574e">Microsoft Edge — dedicated automation profile</text>
+    <rect x="40" y="358" width="270" height="66" rx="8" fill="#e3eeed" stroke="#1f5f5b"/>
+    <text x="56" y="384" font-size="13" font-weight="600" fill="#1a1815">@webbridge/extension</text>
+    <text x="56" y="402" font-size="11" fill="#5c574e">MV3 · chrome.debugger CDP</text>
+    <rect x="390" y="358" width="250" height="66" rx="8" fill="#ffffff" stroke="#c9c2b4"/>
+    <text x="406" y="384" font-size="13" font-weight="600" fill="#1a1815">LinkedIn tab</text>
+    <text x="406" y="402" font-size="11" fill="#5c574e">your real login · session tab group</text>
+    <line x1="310" y1="391" x2="386" y2="391" stroke="#5c574e" stroke-width="1.5" marker-end="url(#a)"/>
+    <text x="332" y="382" font-size="11" fill="#8a8478">CDP</text>
+    <rect x="20" y="470" width="640" height="44" rx="8" fill="#f1ede4" stroke="#c9c2b4"/>
+    <text x="36" y="497" font-size="12" font-weight="600" fill="#5c574e">@webbridge/protocol — the typed contract every boundary imports</text>
+  </svg>
+  </div>
+
+  <table>
+    <thead><tr><th>Layer</th><th>Job</th><th>Never does</th></tr></thead>
+    <tbody>
+      <tr><td><code>extension</code></td><td>Executes 24 browser tools via CDP: accessibility snapshots with <code>@e</code> refs, React-safe fill with readback, comboboxes, file upload, tab-group sessions</td><td>No LLM, no API keys, no task logic</td></tr>
+      <tr><td><code>bridge</code></td><td>Local daemon: routes commands over one WebSocket, correlates request/response, enforces timeouts, writes screenshots to disk</td><td>No decisions — a dumb, reliable router</td></tr>
+      <tr><td><code>agent</code></td><td>LLM loop (OpenRouter): stuck detection, history compaction, reflection cadence, CAPTCHA scan, JSONL telemetry</td><td>No knowledge of LinkedIn</td></tr>
+      <tr><td><code>linkedin</code></td><td>Scrapes the feed, builds Easy Apply prompts from your profile, runs one fresh agent per job, keeps the application ledger</td><td>No direct browser access — everything via the agent's tools</td></tr>
+      <tr><td><code>protocol</code></td><td>Action names, argument/result types, WebSocket frames, error codes</td><td>No runtime code</td></tr>
+    </tbody>
+  </table>
+
+  <p>One design rule explains most of the code layout: <strong>waiting lives closest to the resource being awaited</strong>. Page-settle polling and 30-second action caps live in the extension; 60-second command routing timeouts live in the daemon; LLM timeouts, retry backoff, and model failover live in the agent. The predecessor scattered these and paid for it in regression cycles.</p>
+</section>
+
+<section id="quickstart">
+  <h2>Quickstart</h2>
+  <p class="kicker">From clone to a dry-run application in about ten minutes.</p>
+
+  <h3>Prerequisites</h3>
+  <table>
+    <thead><tr><th>Requirement</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Node 20+ and pnpm</td><td>All non-browser packages run on Node; the repo is a pnpm workspace</td></tr>
+      <tr><td><strong>Microsoft Edge</strong> (or Chromium)</td><td>Branded Google Chrome silently blocks <code>--load-extension</code> since v146 — this is non-negotiable</td></tr>
+      <tr><td>OpenRouter API key</td><td>The only LLM provider; primary + failover models ride one key</td></tr>
+      <tr><td>A LinkedIn account, logged in once</td><td>The agent uses your real session via restored cookies</td></tr>
+    </tbody>
+  </table>
+
+  <div class="steps">
+    <div class="step"><div class="body">
+      <h4>Clone and install</h4>
+      <pre>git clone https://github.com/PalmPalm7/browser-use-webbridge
+cd browser-use-webbridge &amp;&amp; pnpm install</pre>
+    </div></div>
+    <div class="step"><div class="body">
+      <h4>Configure the environment</h4>
+      <p>Copy <code>.env.example</code> to <code>.env</code> and set your key. This file is the <em>single</em> source of LLM config — nothing else reads keys.</p>
+      <pre>OPENROUTER_API_KEY=sk-or-v1-...
+WEBBRIDGE_MODEL=minimax/minimax-m3
+WEBBRIDGE_FALLBACK_MODEL=google/gemini-3.5-flash
+WEBBRIDGE_PORT=10100</pre>
+    </div></div>
+    <div class="step"><div class="body">
+      <h4>Build everything</h4>
+      <pre>pnpm build   <span class="c"># extension lands in packages/extension/dist</span></pre>
+    </div></div>
+    <div class="step"><div class="body">
+      <h4>Verify the LLM path</h4>
+      <p>Probes both models with a forced tool call. It is fine (and currently expected) for the primary to fail — the run exits 0 as long as one model answers.</p>
+      <pre>node packages/agent/dist/cli.js check-llm</pre>
+    </div></div>
+    <div class="step"><div class="body">
+      <h4>Launch the browser with the extension</h4>
+      <p>The script handles the two-restart bootstrap Edge needs, and automatically wipes the profile when the extension was rebuilt (service workers cache aggressively — see <a href="#learnings-browser">learnings</a>).</p>
+      <pre>node scripts/e2e/launch-edge.mjs</pre>
+    </div></div>
+    <div class="step"><div class="body">
+      <h4>Start the bridge daemon and wait for the handshake</h4>
+      <pre>node packages/bridge/dist/cli.js start
+curl -s http://127.0.0.1:10100/status   <span class="c"># want: "extension_connected": true</span></pre>
+    </div></div>
+    <div class="step"><div class="body">
+      <h4>Restore your LinkedIn session</h4>
+      <p>Export your LinkedIn cookies once (any cookie-export extension produces the standard JSON array shape) to <code>config/linkedin-cookie.json</code>, then:</p>
+      <pre>node packages/linkedin/dist/cli.js restore-cookies   <span class="c"># navigates to the feed and asserts no login redirect</span></pre>
+    </div></div>
+    <div class="step"><div class="body">
+      <h4>Set up your applicant profile</h4>
+      <p>Drop four files into <code>config/profiles/linkedin-apply/</code>: your resume PDF, <code>personal-info.json</code> (name, email, phone, address, work authorization), <code>faq-answers.json</code> (question → answer map for recurring application questions), and <code>agent-config.json</code>. The repo's <code>.gitignore</code> keeps all of it out of git.</p>
+    </div></div>
+    <div class="step"><div class="body">
+      <h4>Dry-run your first application</h4>
+      <p>Scans your recommendation feed, picks an Easy Apply job, fills the whole modal, reaches the final page — and <strong>discards instead of submitting</strong>. Nothing is sent.</p>
+      <pre>node packages/linkedin/dist/cli.js scan --recommended --limit 20
+node packages/linkedin/dist/cli.js apply --limit 1 --recommended</pre>
+    </div></div>
+  </div>
+
+  <div class="callout danger"><strong>Real submissions are opt-in.</strong> Only <code>apply --submit</code> sends applications. Everything without that flag is a dry run that discards at the final page. Treat <code>--submit</code> like a production deploy: run a dry-run first, check the ledger, then submit deliberately.</div>
+</section>
+
+<section id="extension">
+  <h2>Installing the extension</h2>
+  <p class="kicker">Two ways in — scripted (recommended) or manual.</p>
+  <p>The scripted path above (<code>launch-edge.mjs</code>) is what the E2E suite uses: it computes a build hash, wipes the automation profile when the build changed, and performs the double launch Edge needs to register an unpacked extension.</p>
+  <h3>Manual install (any Chromium-family browser except branded Chrome)</h3>
+  <p>Open <code>edge://extensions</code>, enable <strong>Developer mode</strong>, click <strong>Load unpacked</strong>, and select <code>packages/extension/dist</code>. The extension's popup shows its connection state to the daemon — it should flip to <em>connected</em> within seconds of the daemon starting. If you rebuild the extension, do not trust the reload button: remove the extension, delete the browser profile you use for automation, and load it again (twice). Service-worker caching has burned hours; the script exists for a reason.</p>
+  <div class="callout"><strong>Safety properties worth knowing.</strong> The extension carries no secrets and makes no network calls except its localhost WebSocket to the daemon. All LLM traffic happens in the Node agent on your machine. The browser profile is dedicated — your daily-driver browser is untouched.</div>
+</section>
+
+<section id="running">
+  <h2>Running applications</h2>
+  <p class="kicker">One CLI per layer; the linkedin CLI is the one you'll live in.</p>
+  <pre>node packages/bridge/dist/cli.js     start | stop | restart | status | logs [-n N]
+node packages/agent/dist/cli.js      check-llm | run --task "..." | status
+node packages/linkedin/dist/cli.js   scan | session-check | restore-cookies | apply</pre>
+  <h3>The apply command</h3>
+  <pre>apply --limit 3 --recommended            <span class="c"># dry-run 3 jobs from the recommendation feed</span>
+apply --limit 3 --keywords "ml intern" \
+      --location "Boston"                <span class="c"># dry-run from a filtered search (f_AL Easy Apply filter applied)</span>
+apply --limit 3 --recommended --submit   <span class="c"># REAL submissions</span></pre>
+  <p>Per job, the runner starts a <em>fresh</em> agent with a system prompt built from your profile. The agent opens the job page, clicks Easy Apply, and works the modal page by page: overwrites prefilled contact fields (never trusts them), prefers the pre-attached resume, answers custom questions from your FAQ map, and documents every answer it had to guess in its final summary. External-ATS jobs (Greenhouse, Workday, …) are recorded and skipped — Easy Apply is the current scope.</p>
+  <p>Budgets and guardrails: 100 LLM iterations per job, 30s per browser action, two failed attempts and a job is terminally retired, CAPTCHA or verification walls stop the job immediately with status <code>blocked</code>.</p>
+</section>
+
+<section id="results">
+  <h2>Reading the results</h2>
+  <p class="kicker">Telemetry first: a run that fails loudly with a precise record is a successful run.</p>
+  <table>
+    <thead><tr><th>Artifact</th><th>Where</th><th>What's in it</th></tr></thead>
+    <tbody>
+      <tr><td>Application ledger</td><td><code>data/applications.jsonl</code></td><td>Append-only history per job: <code>applied / failed / skipped</code>, failure category, detail, telemetry. Last entry wins; <code>applied</code> and <code>skipped</code> are terminal so jobs are never re-attempted.</td></tr>
+      <tr><td>Run report</td><td><code>data/runs/report-*.json</code></td><td>Per-run rollup: attempted/applied/failed/skipped, per-job outcomes, token and cost totals.</td></tr>
+      <tr><td>Agent event stream</td><td><code>data/runs/*.jsonl</code></td><td>Every LLM call, tool call, result, compaction, stuck-recovery, and the final <code>run_end</code> — the raw material for debugging a weird run.</td></tr>
+      <tr><td>Screenshots</td><td><code>.run/shots/</code></td><td>Written by the daemon on every screenshot action (never base64 over the wire).</td></tr>
+    </tbody>
+  </table>
+  <p>Failure categories are closed-vocabulary so they can drive automation: <code>linkedin_session_expired</code>, <code>captcha_detected</code>, <code>combobox_stuck</code>, <code>fill_verify_mismatch</code>, <code>max_iterations</code>, <code>retry_exhausted</code>, <code>extension_disconnected</code>, <code>action_timeout</code>, and friends. The build loop reads these and turns each distinct category+detail into a fix.</p>
+</section>
+
+<section id="learnings">
+  <h2>Distilled learnings</h2>
+  <p class="kicker">Two generations of evidence: the heartbeatloop predecessor (393 commits, 180+ iterations, mined via its git history and iteration diaries) and this system's own E2E loop. Tags say where each lesson was paid for.</p>
+
+  <h3 id="learnings-arch">Architecture lessons</h3>
+  <div class="lessons">
+    <div class="lesson"><div class="head"><h4>An agent inside the extension is a dead end</h4><span class="tag hb">heartbeatloop</span></div><p>Fifteen-plus system-prompt rewrites couldn't fix long-horizon tasks. Context grows unbounded, the MV3 service worker dies mid-loop, and API keys end up smuggled into chrome.storage. The fix was architectural: agent outside the browser, extension reduced to hands.</p></div>
+    <div class="lesson"><div class="head"><h4>One config source or config drift wins</h4><span class="tag hb">heartbeatloop</span></div><p>42 commits fought LLM config drift across chrome.storage vs env vs script defaults — model-name formats, base URLs, expired keys. Now: keys live in one .env, read by one loader, and the extension carries zero secrets.</p></div>
+    <div class="lesson"><div class="head"><h4>Session lifecycle is a first-class module</h4><span class="tag hb">heartbeatloop</span></div><p>LinkedIn session expiry produced a six-layer reactive defense built in one panic commit. Build cookie backup/restore and pre-flight session validation on day one, not after the third 3 a.m. failure.</p></div>
+    <div class="lesson"><div class="head"><h4>Orchestration in code, not prompts</h4><span class="tag hb">heartbeatloop</span></div><p>The predecessor's best subsystem put routing logic in TypeScript and used LLMs only for focused work — its E2E-results-to-issues planner had no LLM at all and never broke.</p></div>
+    <div class="lesson"><div class="head"><h4>Silent success is worse than loud failure</h4><span class="tag hb">heartbeatloop</span></div><p>A tool that returns OK without doing the thing sends the agent into a confident loop. Every tool returns actionable errors ("no &lt;option&gt; elements — this is a custom combobox, use combobox_select") and fill operations return the value they actually read back.</p></div>
+    <div class="lesson"><div class="head"><h4>The daemon-bridge shape is the proven one</h4><span class="tag kimi">kimi webbridge</span></div><p>Local daemon on localhost, extension connecting outward over WebSocket, sessions mapped to visible tab groups, screenshots persisted server-side. We cloned the shape clean-room from its protocol surface.</p></div>
+  </div>
+
+  <h3 id="learnings-browser">Browser &amp; extension</h3>
+  <div class="lessons">
+    <div class="lesson"><div class="head"><h4>Branded Chrome blocks --load-extension</h4><span class="tag hb">heartbeatloop</span></div><p>Chrome 146+ silently ignores it. Use Edge or Chromium for unpacked-extension automation. This cost a full day before anyone read the warning line in the launch log.</p></div>
+    <div class="lesson"><div class="head"><h4>Rebuilt the extension? Nuke the profile, restart twice</h4><span class="tag hb">heartbeatloop</span></div><p>The service worker is cached across builds; a normal reload runs stale code with old tool definitions. Delete the user-data dir, launch once to bootstrap the profile, quit, launch again.</p></div>
+    <div class="lesson"><div class="head"><h4>Await every chrome.* write in a service worker</h4><span class="tag hb">heartbeatloop</span></div><p>MV3 kills the worker aggressively; an unawaited storage write was lost mid-flight and severed a connection. Reconnection needs a chrome.alarms safety net — setTimeout dies with the worker.</p></div>
+    <div class="lesson"><div class="head"><h4>readyState polling races navigation commit</h4><span class="tag e2e">our E2E</span></div><p>Right after tabs.create or Page.navigate, the <em>current</em> document (about:blank or the old page) is already "complete", so a bare poll passes before navigation starts. Wait for commit evidence first — URL changed or status flipped to loading — then poll for complete.</p></div>
+    <div class="lesson"><div class="head"><h4>Background tabs don't hydrate virtualized lists</h4><span class="tag e2e">our E2E</span></div><p>rAF and IntersectionObserver throttle in non-visible tabs, so LinkedIn job cards keep their DOM placeholders but render empty, and programmatic scrolling loads nothing. The scrape stalled at 7 jobs until navigate started foregrounding the working tab — then 23.</p></div>
+  </div>
+
+  <h3 id="learnings-interact">Interaction recipes (port these, don't reinvent)</h3>
+  <div class="lessons">
+    <div class="lesson"><div class="head"><h4>React-safe fill</h4><span class="tag hb">heartbeatloop</span></div><p>Set the value through the native property setter (Object.getOwnPropertyDescriptor on the prototype), then dispatch InputEvent('input') + Event('change'), then blur. Anything less and React's internal value tracker ignores you. Always read the value back and return it.</p></div>
+    <div class="lesson"><div class="head"><h4>Radio/checkbox: delegate to click()</h4><span class="tag hb">heartbeatloop</span></div><p>Five PRs learned that a lookalike code path with identical-looking logic breaks mouse-event delivery because of an isolated execution context created in its preamble. When a path works, delegate to it; never duplicate it with a different preamble.</p></div>
+    <div class="lesson"><div class="head"><h4>Click with a JS fallback</h4><span class="tag hb">heartbeatloop</span></div><p>Coordinate clicks via CDP are preferred, but AX-tree elements without layout boxes ("no box model") need DOM.resolveNode → callFunctionOn(el.click()). Report which path executed.</p></div>
+    <div class="lesson"><div class="head"><h4>Custom comboboxes need a poll-and-fallback dance</h4><span class="tag hb">heartbeatloop</span></div><p>Click the trigger, poll up to ~1s for options via the AX tree <em>plus</em> a DOM fallback ([role=option], [class*=option]), normalize text (smart quotes, NBSP) before matching, press Escape before retrying, and on failure return the options that <em>were</em> visible so the agent can self-correct.</p></div>
+    <div class="lesson"><div class="head"><h4>File upload: DOM.setFileInputFiles, nothing else</h4><span class="tag hb">heartbeatloop</span></div><p>Base64/DataTransfer hacks return OK and silently attach nothing — the agent then hallucinates success. Auto-discover the hidden input (ref → parent chain → page scan → dropzone probe) and use absolute paths.</p></div>
+    <div class="lesson"><div class="head"><h4>Snapshot quality is agent quality</h4><span class="tag hb">heartbeatloop</span></div><p>Annotate inputs with type/name/placeholder/required, enumerate select options inline, render static text without refs, mark prefilled values as untrustworthy, cap at ~30k chars. Every annotation removed a class of agent mistakes.</p></div>
+  </div>
+
+  <h3 id="learnings-agent">Agent loop &amp; LLM</h3>
+  <div class="lessons">
+    <div class="lesson"><div class="head"><h4>Failover must be sticky</h4><span class="tag e2e">our E2E</span></div><p>One run paid 42 doomed probes to a rate-limited primary model — a few seconds each, every iteration. After a failover, skip the primary for a cooldown window and retry it later.</p></div>
+    <div class="lesson"><div class="head"><h4>Fail over on 429 too, and guard null choices</h4><span class="tag e2e">our E2E</span></div><p>Auth errors aren't the only hard-down signal: rate-limited BYOK routes 429 indefinitely. And some providers intermittently return choices: null in a 200 — retry, then fail over. Never send tools: [] (omit the key).</p></div>
+    <div class="lesson"><div class="head"><h4>Iteration budgets burn on solo think turns</h4><span class="tag e2e">our E2E</span></div><p>A long multi-page flow died at 60 iterations with zero errors: one tool call per turn and a think between every step. Tell the model to batch (click Next + snapshot in one response) and reserve think for decision points. Budget 100 iterations per job.</p></div>
+    <div class="lesson"><div class="head"><h4>Compaction should be progressive, not big-bang</h4><span class="tag hb">heartbeatloop</span></div><p>Drop old snapshots every turn, fold old turns under budget pressure, summarize semantically only past ~75%, emergency-reset keeping milestones past 90%. Use the API-reported prompt_tokens for decisions — char estimates are 30–50% off.</p></div>
+    <div class="lesson"><div class="head"><h4>Stuck detection with tiered recovery</h4><span class="tag hb">heartbeatloop</span></div><p>Three identical actions or errors → escalate: fresh snapshot → forced think with alternatives → DOM fallback → skip the field → skip the job. Per-ref failure counts catch field-level loops the action-level check misses.</p></div>
+    <div class="lesson"><div class="head"><h4>Fresh context per job; stale beliefs override new tools</h4><span class="tag hb">heartbeatloop</span></div><p>If the model once said "I don't have tool X", that belief survives in history and beats the tool list. Every job starts with a clean conversation.</p></div>
+  </div>
+
+  <h3 id="learnings-linkedin">LinkedIn specifics</h3>
+  <div class="lessons">
+    <div class="lesson"><div class="head"><h4>The Easy Apply modal never changes the URL</h4><span class="tag e2e">our E2E</span></div><p>Auto-snapshot-on-page-change logic won't fire inside the modal; the agent must snapshot after every Next click. The button is "Next" until the last page's "Review" then "Submit application".</p></div>
+    <div class="lesson"><div class="head"><h4>Never trust prefilled fields — and never blind-retype</h4><span class="tag hb">heartbeatloop</span></div><p>Overwrite prefilled contact info from the profile, verify via the fill readback, and fix a mismatch exactly once. A blind retry loop once produced a doubled phone number in the application.</p></div>
+    <div class="lesson"><div class="head"><h4>artdeco date fields: type MM/DD/YYYY, skip the calendar</h4><span class="tag e2e">our E2E</span></div><p>Date inputs silently block Review until valid. Typing the date as text works; driving the calendar widget wasted seven Review clicks. Inject today's date into the task so "earliest start date" questions are answerable.</p></div>
+    <div class="lesson"><div class="head"><h4>The li_at cookie is the session</h4><span class="tag hb">heartbeatloop</span></div><p>Wiping the browser profile destroys it. Keep an exported cookie file, restore through the bridge before every run, and validate with a feed-redirect check in pre-flight.</p></div>
+    <div class="lesson"><div class="head"><h4>Scraping needs scroll-stall detection and URL unwrapping</h4><span class="tag hb">heartbeatloop</span></div><p>The feed loads ~24 card placeholders and hydrates lazily; stop after 3 scrolls with no new cards. Unwrap /safety/go redirects and strip tracking params before deduping job URLs.</p></div>
+    <div class="lesson"><div class="head"><h4>Retire jobs that keep failing</h4><span class="tag e2e">our E2E</span></div><p>"Failed" must not be terminal (transient failures deserve a retry) but two strikes should be — otherwise one pathological job eats a slot in every future run.</p></div>
+  </div>
+</section>
+
+<section id="gotchas">
+  <h2>Gotchas</h2>
+  <p class="kicker">Dated, specific, still true. Format borrowed from the predecessor: symptom, root cause, fix, prevention.</p>
+  <div class="gotcha">
+    <span class="date">2026-06-10</span>
+    <h4>Primary model returns 429 "usage limit exceeded" on every call</h4>
+    <dl>
+      <dt>Root cause</dt><dd>The OpenRouter BYOK route's underlying provider account hit its usage cap — an account condition, not a code bug.</dd>
+      <dt>Fix</dt><dd>Sticky failover routes all traffic to the fallback model automatically; check-llm still exits 0 when one model answers.</dd>
+      <dt>Prevention</dt><dd>Failover triggers on 401/403/429/5xx/timeouts/null-choices. Run check-llm in every pre-flight.</dd>
+    </dl>
+  </div>
+  <div class="gotcha">
+    <span class="date">2026-06-10</span>
+    <h4>Port collisions with other webbridge-style daemons</h4>
+    <dl>
+      <dt>Root cause</dt><dd>Kimi WebBridge occupies 10086 persistently; binding it would at best fail and at worst command the wrong extension.</dd>
+      <dt>Fix</dt><dd>This daemon binds 127.0.0.1:10100 (WEBBRIDGE_PORT).</dd>
+      <dt>Prevention</dt><dd>/status reports version + protocolVersion; clients verify both before issuing commands.</dd>
+    </dl>
+  </div>
+</section>
+
+<section id="troubleshooting">
+  <h2>Troubleshooting</h2>
+  <p class="kicker">Symptoms first. Most of these map to a failure category in the telemetry.</p>
+  <table>
+    <thead><tr><th>Symptom</th><th>Likely cause → fix</th></tr></thead>
+    <tbody>
+      <tr><td><code>extension_connected: false</code></td><td>Browser not running, or the extension didn't load. Re-run <code>launch-edge.mjs</code>; check the extension popup; remember branded Chrome can't load it at all.</td></tr>
+      <tr><td>Commands fail with <code>extension_disconnected</code> mid-run</td><td>The MV3 service worker was killed or the browser closed. The chrome.alarms net reconnects within ~1 min; rerun the job — the ledger prevents double-applying.</td></tr>
+      <tr><td><code>linkedin_session_expired</code></td><td>Cookies stale or profile wiped. Re-export cookies from a logged-in browser, then <code>restore-cookies</code>.</td></tr>
+      <tr><td>Agent calls tools that don't exist / acts oddly stale</td><td>Cached service worker from an old build. Wipe the automation profile and double-restart (the launch script does this when the build hash changes).</td></tr>
+      <tr><td>Scan returns few jobs and stalls</td><td>The automation window lost focus — background tabs don't hydrate the virtualized list. Keep the Edge window visible; navigate foregrounds it automatically.</td></tr>
+      <tr><td><code>check-llm</code> fails on both models</td><td>Key invalid/missing in .env, or a shell-exported OPENROUTER_API_KEY with copy-paste artifacts is shadowing it. The loader sanitizes quotes/trailing commas and .env wins, but verify with the printed per-model errors.</td></tr>
+      <tr><td>Job fails twice and disappears from runs</td><td>Working as intended: <code>retry_exhausted</code> retires it. Delete its ledger lines to retry deliberately.</td></tr>
+      <tr><td><code>blocked</code> status with CAPTCHA detail</td><td>The agent stops on verification walls by design. Solve it manually in the browser, then rerun.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<footer>
+  <p>Built from the field notes of <a href="https://github.com/PalmPalm7/browser-use-webbridge">browser-use-webbridge</a> — protocol v1, docs generated 2026-06-10. The predecessor's 393 commits died so these lessons could live.</p>
+</footer>
+
+</main>
+</div>
+</body>
+</html>
